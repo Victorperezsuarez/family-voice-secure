@@ -1,0 +1,37 @@
+<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Vela staging - concurrencia</title><style>body{font:16px system-ui;max-width:720px;margin:32px auto;padding:16px}label,input{display:block}input{width:100%;box-sizing:border-box;padding:8px;margin:6px 0 14px}button{padding:12px}pre{white-space:pre-wrap;background:#eee;padding:16px}</style><h1>Vela · concurrencia en staging</h1><p>Usar exclusivamente cuentas de prueba. Crea tres familias nuevas; no modifica familias existentes. No compartir credenciales.</p><label>Clave publicable de vela-staging<input id="key" type="password" autocomplete="off"></label><label>Correo administrador de prueba<input id="a" type="email"></label><label>Contraseña administrador<input id="ap" type="password"></label><label>Correo destinatario de prueba<input id="b" type="email"></label><label>Contraseña destinatario<input id="bp" type="password"></label><button id="run">Ejecutar tres escenarios</button><pre id="out">Esperando acción.</pre><script type="module">
+import {createClient} from 'https://esm.sh/@supabase/supabase-js@2.49.4';
+const $=id=>document.getElementById(id);
+const url='https://hmqthlxqtqmkiiexipiy.supabase.co';
+const rpc=async(c,n,p)=>{const r=await c.rpc(n,p);if(r.error)throw Error(r.error.message);return r.data};
+const safe=r=>({ok:!r.error,code:r.error?.code??null,message:r.error?.message??null});
+$('run').onclick=async()=>{
+ if(!confirm('Crear tres familias desechables exclusivamente en vela-staging?'))return;
+ $('run').disabled=true;const evidence=[];let a,b;
+ try{
+ const key=$('key').value.trim();if(!key.startsWith('sb_publishable_'))throw Error('Clave publicable requerida');
+ const opts={auth:{persistSession:false,autoRefreshToken:false,detectSessionInUrl:false}};
+ a=createClient(url,key,{...opts,auth:{...opts.auth,storageKey:'vela-concurrency-admin'}});
+ b=createClient(url,key,{...opts,auth:{...opts.auth,storageKey:'vela-concurrency-recipient'}});
+ const ar=await a.auth.signInWithPassword({email:$('a').value.trim(),password:$('ap').value});
+ const br=await b.auth.signInWithPassword({email:$('b').value.trim(),password:$('bp').value});
+ if(ar.error||br.error)throw Error('No se pudieron iniciar ambas sesiones');
+ if(ar.data.user.id===br.data.user.id)throw Error('Se requieren dos cuentas distintas');
+ const email=br.data.user.email;
+ for(const scenario of ['same_token','accept_revoke','different_tokens']){
+ const family=await rpc(a,'vela_create_family',{p_name:'VELA CONCURRENCY '+scenario+' '+new Date().toISOString()});
+ const entry={scenario,family_id:family,recipient_id:br.data.user.id,invitation_ids:[]};evidence.push(entry);$('out').textContent=JSON.stringify(evidence,null,2);
+ const issue=async()=>{const d=await rpc(a,'vela_issue_family_invitation',{p_family_id:family,p_email:email,p_role:'member'});const i=Array.isArray(d)?d[0]:d;entry.invitation_ids.push(i.invitation_id);return i};
+ const i=await issue();const j=scenario==='different_tokens'?await issue():i;
+ const accept=t=>b.rpc('vela_accept_family_invitation',{p_token:t});
+ const results=await Promise.all([accept(i.invitation_token),scenario==='accept_revoke'?a.rpc('vela_revoke_family_invitation',{p_invitation_id:i.invitation_id}):accept(j.invitation_token)]);
+ entry.responses=results.map(safe);
+ const m=await a.from('family_users').select('user_id,role').eq('family_id',family).eq('user_id',br.data.user.id);
+ entry.memberships=m.data;entry.verification_error=m.error?.message??null;
+ entry.preliminary_pass=!m.error&&results.filter(r=>!r.error).length===1&&m.data.length===(results[0].error&&scenario==='accept_revoke'?0:1)&&m.data.every(x=>x.role==='member');
+ $('out').textContent=JSON.stringify(evidence,null,2);
+ if(!entry.preliminary_pass)throw Error('Resultado inesperado: detener y revisar');
+ }
+ }catch(e){$('out').textContent=JSON.stringify({evidence,error:e.message},null,2)}
+ finally{$('ap').value='';$('bp').value='';$('key').value='';await Promise.allSettled([a?.auth.signOut({scope:'local'}),b?.auth.signOut({scope:'local'})]);$('run').disabled=false}
+};
+</script></html>
